@@ -1,0 +1,22 @@
+# Virtual Environment
+venv/
+env/
+ENV/
+
+# Python Cache & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Auto-downloaded MediaPipe model weights
+hand_landmarker.task
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# VS Code / IDE settings
+.vscode/
+.idea/
