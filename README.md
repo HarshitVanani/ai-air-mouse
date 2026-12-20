@@ -147,26 +147,20 @@ The production-readiness criteria below were evaluated for this project. Some do
 
 | # | Practice | Status | Implementation |
 | :-: | :-- | :-: | :-- |
-| 1 | Authentication | N/A | Local desktop app with no accounts or remote access. It runs with the logged-in user's own OS permissions. |
-| 2 | Authorization | N/A | No multi-user resources. OS input injection is limited to the current user session. |
-| 3 | Input validation | ✅ | `config.validate()` checks every parameter at startup. Landmarks are checked for count and finite values. Detections with an implausible hand size are rejected. |
-| 4 | Database transactions | N/A | No database. State is held in memory per session. |
-| 5 | Rate limiting | ✅ | Cooldowns on left click (0.15 s) and right click (0.6 s), and a fixed scroll interval, protect the OS from input floods. Covered by tests. |
-| 6 | Error handling | ✅ | Camera open and read failures with retry limits, model download errors, contained backend failures, and `try/finally` shutdown that always releases mouse buttons and the camera. |
-| 7 | Automated testing | ✅ | 48 pytest tests covering the filter, classification, state machine, controller, config and logging. |
-| 8 | Secret management | N/A | No credentials, API keys or tokens are used. Bandit scans for hard-coded secrets in CI. |
-| 9 | Dependency scanning | ✅ | `pip-audit` on every push and weekly, plus Dependabot for pip and GitHub Actions. |
-| 10 | Database migrations | N/A | No database or persistent schema. |
-| 11 | Deployment pipeline | ✅ | GitHub Actions: lint → tests (Windows + Linux, Python 3.10 and 3.12) → security scan → automatic GitHub Release on `v*` tags. |
-| 12 | Application monitoring | ✅ | Live HUD (FPS, gesture state, cursor position) and periodic telemetry logs with FPS, per-frame latency and action counts. |
-| 13 | Request logging | ✅ | Every injected OS action (click, drag, scroll) is logged with its cursor position to a rotating log file (`logs/air_mouse.log`). |
-| 14 | Performance testing | ✅ | `test_performance.py` requires per-frame gesture and filter processing to stay under a 1 ms budget. |
-| 15 | Accessibility | ✅ | Touch-free input for users who cannot use a physical mouse. Fist clutch for rest, keyboard pause, adjustable sensitivity, high-contrast HUD. |
-| 16 | Mobile responsiveness | N/A | Desktop application with no web or mobile UI. The HUD adapts to the camera resolution. |
-| 17 | Backup and recovery | ✅ | Stateless by design. Configuration is version-controlled, and the model re-downloads automatically if missing or corrupt. |
-| 18 | Rollback strategy | ✅ | Semantic versioning, tagged releases and `CHANGELOG.md`. Roll back with `git checkout v1.0.0` or the previous GitHub Release. |
-| 19 | Code review | ✅ | Pull request template with a review checklist, issue templates, and CI gates that must pass before merging. |
-| 20 | Security testing | ✅ | Bandit static analysis in CI. HTTPS-only model download with atomic writes. No network listeners. See [SECURITY.md](SECURITY.md). |
+| 1 | Input validation | ✅ | `config.validate()` checks every parameter at startup. Landmarks are checked for count and finite values. Detections with an implausible hand size are rejected. |
+| 2 | Rate limiting | ✅ | Cooldowns on left click (0.15 s) and right click (0.6 s), and a fixed scroll interval, protect the OS from input floods. Covered by tests. |
+| 3 | Error handling | ✅ | Camera open and read failures with retry limits, model download errors, contained backend failures, and `try/finally` shutdown that always releases mouse buttons and the camera. |
+| 4 | Automated testing | ✅ | 48 pytest tests covering the filter, classification, state machine, controller, config and logging. |
+| 5 | Dependency scanning | ✅ | `pip-audit` on every push and weekly, plus Dependabot for pip and GitHub Actions. |
+| 6 | Deployment pipeline | ✅ | GitHub Actions: lint → tests (Windows + Linux, Python 3.10 and 3.12) → security scan → automatic GitHub Release on `v*` tags. |
+| 7 | Application monitoring | ✅ | Live HUD (FPS, gesture state, cursor position) and periodic telemetry logs with FPS, per-frame latency and action counts. |
+| 8 | Request logging | ✅ | Every injected OS action (click, drag, scroll) is logged with its cursor position to a rotating log file (`logs/air_mouse.log`). |
+| 9 | Performance testing | ✅ | `test_performance.py` requires per-frame gesture and filter processing to stay under a 1 ms budget. |
+| 10 | Accessibility | ✅ | Touch-free input for users who cannot use a physical mouse. Fist clutch for rest, keyboard pause, adjustable sensitivity, high-contrast HUD. |
+| 11 | Backup and recovery | ✅ | Stateless by design. Configuration is version-controlled, and the model re-downloads automatically if missing or corrupt. |
+| 12 | Rollback strategy | ✅ | Semantic versioning, tagged releases and `CHANGELOG.md`. Roll back with `git checkout v1.0.0` or the previous GitHub Release. |
+| 13 | Code review | ✅ | Pull request template with a review checklist, issue templates, and CI gates that must pass before merging. |
+| 14 | Security testing | ✅ | Bandit static analysis in CI. HTTPS-only model download with atomic writes. No network listeners. See [SECURITY.md](SECURITY.md). |
 
 ### Run the checks locally
 
