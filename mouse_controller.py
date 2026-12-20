@@ -1,190 +1,158 @@
-"""
-Multi-Display Mouse Controller with Apple Trackpad-style Ballistics & Gesture Engine
-"""
+import logging
 import math
-import time
 import os
-import numpy as np
-import pyautogui
-import screeninfo
+import time
+from dataclasses import dataclass
+
 import config
+from filters import OneEuroFilter
+from gestures import GestureEngine, GestureSettings, is_valid_landmarks
 
-# Disable PyAutoGUI artificial delays for 60 FPS responsiveness
-pyautogui.PAUSE = 0
-pyautogui.FAILSAFE = False
+log = logging.getLogger(__name__)
+IS_WINDOWS = os.name == "nt"
 
-# High-performance Windows cursor positioning (0ms overhead)
-IS_WINDOWS = os.name == 'nt'
-if IS_WINDOWS:
-    import ctypes
+
+@dataclass(frozen=True)
+class Monitor:
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+class OSMouseBackend:
+    def __init__(self):
+        import pyautogui
+
+        pyautogui.PAUSE = 0
+        pyautogui.FAILSAFE = False
+        self._pg = pyautogui
+        self._user32 = None
+        if IS_WINDOWS:
+            import ctypes
+
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except (AttributeError, OSError):
+                try:
+                    ctypes.windll.user32.SetProcessDPIAware()
+                except (AttributeError, OSError):
+                    log.warning("Could not enable DPI awareness; cursor may be offset on scaled displays")
+            self._user32 = ctypes.windll.user32
+
+    def move(self, x, y):
+        if self._user32 is not None:
+            self._user32.SetCursorPos(x, y)
+        else:
+            self._pg.moveTo(x, y)
+
+    def click(self):
+        self._pg.click()
+
+    def right_click(self):
+        self._pg.rightClick()
+
+    def mouse_down(self):
+        self._pg.mouseDown()
+
+    def mouse_up(self):
+        self._pg.mouseUp()
+
+    def scroll(self, amount):
+        self._pg.scroll(amount)
+
+
+def detect_monitors():
+    import screeninfo
+
+    return [Monitor(m.x, m.y, m.width, m.height) for m in screeninfo.get_monitors()]
+
 
 class MouseController:
-    def __init__(self):
-        # Multi-monitor desktop calculation
-        self.monitors = screeninfo.get_monitors()
+    def __init__(self, backend=None, monitors=None, settings=None, cfg=config):
+        self.cfg = cfg
+        self.backend = backend if backend is not None else OSMouseBackend()
+        self.monitors = list(monitors) if monitors is not None else detect_monitors()
+        if not self.monitors:
+            raise RuntimeError("No displays detected")
+
         self.min_x = min(m.x for m in self.monitors)
         self.min_y = min(m.y for m in self.monitors)
         self.max_x = max(m.x + m.width for m in self.monitors)
         self.max_y = max(m.y + m.height for m in self.monitors)
         self.total_width = self.max_x - self.min_x
         self.total_height = self.max_y - self.min_y
+        log.info("Virtual desktop %dx%d across %d display(s)", self.total_width, self.total_height, len(self.monitors))
 
-        print(f"[Multi-Screen] Total virtual canvas: {self.total_width}x{self.total_height} across {len(self.monitors)} display(s).")
+        self.curr_x = self.min_x + self.total_width / 2
+        self.curr_y = self.min_y + self.total_height / 2
+        self.anchor_px = None
+        self.active_gesture = "NO HAND"
+        self._last_sent = None
+        self.action_counts = {}
 
-        # Cursor smoothing state
-        self.curr_x = self.min_x + self.total_width // 2
-        self.curr_y = self.min_y + self.total_height // 2
-        self.target_x = self.curr_x
-        self.target_y = self.curr_y
+        self.engine = GestureEngine(settings or GestureSettings.from_config(cfg))
+        self.fx = OneEuroFilter(cfg.FILTER_MIN_CUTOFF, cfg.FILTER_BETA, cfg.FILTER_D_CUTOFF)
+        self.fy = OneEuroFilter(cfg.FILTER_MIN_CUTOFF, cfg.FILTER_BETA, cfg.FILTER_D_CUTOFF)
 
-        # Gesture & Click states
-        self.pinch_start_time = None
-        self.is_dragging = False
-        self.last_click_time = 0
-        self.last_right_click_time = 0
-        self.last_scroll_time = 0
-        self.active_gesture = "IDLE"
+    def normalize(self, raw_x, raw_y, frame_w, frame_h):
+        x1, x2 = self.cfg.FRAME_MARGIN_X, frame_w - self.cfg.FRAME_MARGIN_X
+        y1, y2 = self.cfg.FRAME_MARGIN_TOP, frame_h - self.cfg.FRAME_MARGIN_BOTTOM
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("Frame is too small for the configured interaction margins")
+        nx = min(max((raw_x - x1) / (x2 - x1), 0.0), 1.0)
+        ny = min(max((raw_y - y1) / (y2 - y1), 0.0), 1.0)
+        return nx, ny
 
-    def move_cursor_direct(self, x, y):
-        """Moves cursor with zero overhead on Windows, falls back to PyAutoGUI."""
-        clamped_x = int(np.clip(x, self.min_x, self.max_x - 1))
-        clamped_y = int(np.clip(y, self.min_y, self.max_y - 1))
-        if IS_WINDOWS:
-            ctypes.windll.user32.SetCursorPos(clamped_x, clamped_y)
-        else:
-            pyautogui.moveTo(clamped_x, clamped_y)
+    def to_desktop(self, nx, ny):
+        return self.min_x + nx * (self.total_width - 1), self.min_y + ny * (self.total_height - 1)
 
-    def update_cursor(self, raw_x, raw_y, frame_w, frame_h):
-        """
-        Maps webcam interaction box to multi-display virtual desktop
-        with Apple trackpad-style dynamic ballistics and anti-jitter dead-zone.
-        """
-        # Active interaction box mapping (prevents arm strain)
-        box_x1 = config.FRAME_MARGIN_X
-        box_x2 = frame_w - config.FRAME_MARGIN_X
-        box_y1 = config.FRAME_MARGIN_Y
-        box_y2 = frame_h - config.FRAME_MARGIN_Y
+    def _move(self, x, y):
+        cx = int(round(min(max(x, self.min_x), self.max_x - 1)))
+        cy = int(round(min(max(y, self.min_y), self.max_y - 1)))
+        if self._last_sent == (cx, cy):
+            return
+        self._last_sent = (cx, cy)
+        self.backend.move(cx, cy)
 
-        # Normalized coordinates [0.0, 1.0]
-        norm_x = np.interp(raw_x, [box_x1, box_x2], [0, 1])
-        norm_y = np.interp(raw_y, [box_y1, box_y2], [0, 1])
+    def _execute(self, actions):
+        for action in actions:
+            name, args = action[0], action[1:]
+            try:
+                getattr(self.backend, name)(*args)
+            except Exception:
+                log.exception("Mouse action %s failed", name)
+                continue
+            self.action_counts[name] = self.action_counts.get(name, 0) + 1
+            log.info("action=%s args=%s cursor=(%d,%d)", name, args, self.curr_x, self.curr_y)
 
-        # Map to multi-display canvas
-        self.target_x = self.min_x + norm_x * self.total_width
-        self.target_y = self.min_y + norm_y * self.total_height
-
-        # Calculate movement distance
-        dx = self.target_x - self.curr_x
-        dy = self.target_y - self.curr_y
-        dist = math.hypot(dx, dy)
-
-        # 1. Anti-shake dead-zone: ignore micro-tremors when resting hand
-        if dist < config.DEAD_ZONE_RADIUS:
-            return int(self.curr_x), int(self.curr_y)
-
-        # 2. Dynamic smoothing (Apple trackpad ballistics)
-        # Slow movements get high stabilization; rapid sweeps react immediately
-        speed_ratio = min(dist / 120.0, 1.0)
-        alpha = config.SMOOTHING_BASE * (0.35 + 0.65 * speed_ratio)
-
-        self.curr_x += dx * alpha
-        self.curr_y += dy * alpha
-
-        self.move_cursor_direct(self.curr_x, self.curr_y)
-        return int(self.curr_x), int(self.curr_y)
-
-    def process_gestures(self, landmarks_px, landmarks_norm, finger_status, frame_w, frame_h):
-        """
-        Evaluates hand landmarks and triggers gestures:
-        - Index pointing: Move cursor
-        - Quick pinch (Index + Middle): Left Click
-        - Hold pinch (Index + Middle): Drag & Drop tabs/windows across screens
-        - Index + Ring pinch: Right Click
-        - Three fingers upright: Scroll UP
-        - Pinky upright: Scroll DOWN
-        """
-        now = time.time()
-        if len(landmarks_norm) < 21:
-            self._release_drag_if_active()
-            self.active_gesture = "NO HAND"
+    def process(self, landmarks_px, frame_w, frame_h, now=None):
+        now = time.monotonic() if now is None else now
+        if not is_valid_landmarks(landmarks_px):
+            self.on_hand_lost()
             return self.active_gesture
 
-        # Key finger tips in normalized coordinates
-        idx_tip = np.array([landmarks_norm[8][0], landmarks_norm[8][1]])
-        mid_tip = np.array([landmarks_norm[12][0], landmarks_norm[12][1]])
-        ring_tip = np.array([landmarks_norm[16][0], landmarks_norm[16][1]])
+        result = self.engine.update(landmarks_px, now)
+        self.anchor_px = (int(result.anchor[0]), int(result.anchor[1]))
+        self._execute(result.actions)
 
-        dist_index_middle = np.linalg.norm(idx_tip - mid_tip)
-        dist_index_ring = np.linalg.norm(idx_tip - ring_tip)
+        nx, ny = self.normalize(*result.anchor, frame_w, frame_h)
+        sx, sy = self.fx(nx, now), self.fy(ny, now)
+        if result.move_cursor:
+            tx, ty = self.to_desktop(sx, sy)
+            if math.hypot(tx - self.curr_x, ty - self.curr_y) >= self.cfg.DEAD_ZONE_PX:
+                self.curr_x, self.curr_y = tx, ty
+                self._move(tx, ty)
 
-        # Update cursor position using index fingertip
-        idx_px = landmarks_px[8]
-        self.update_cursor(idx_px[0], idx_px[1], frame_w, frame_h)
-
-        # 1. GESTURE: Three fingers upright -> SCROLL UP
-        if finger_status['index'] and finger_status['middle'] and finger_status['ring'] and not finger_status['pinky']:
-            if now - self.last_scroll_time > 0.05:
-                pyautogui.scroll(100)
-                self.last_scroll_time = now
-            self.active_gesture = "SCROLL UP"
-            self._release_drag_if_active()
-            return self.active_gesture
-
-        # 2. GESTURE: Pinky extended -> SCROLL DOWN
-        if finger_status['pinky'] and not finger_status['middle'] and not finger_status['ring']:
-            if now - self.last_scroll_time > 0.05:
-                pyautogui.scroll(-100)
-                self.last_scroll_time = now
-            self.active_gesture = "SCROLL DOWN"
-            self._release_drag_if_active()
-            return self.active_gesture
-
-        # 3. GESTURE: Index + Ring Pinch -> RIGHT CLICK
-        if dist_index_ring < config.RIGHT_CLICK_DIST:
-            if now - self.last_right_click_time > 0.45:
-                pyautogui.rightClick()
-                self.last_right_click_time = now
-            self.active_gesture = "RIGHT CLICK"
-            self._release_drag_if_active()
-            return self.active_gesture
-
-        # 4. GESTURE: Index + Middle Pinch -> LEFT CLICK or DRAG & DROP
-        if dist_index_middle < config.PINCH_CLICK_DIST:
-            if self.pinch_start_time is None:
-                self.pinch_start_time = now
-
-            pinch_duration = now - self.pinch_start_time
-
-            # If held longer than threshold, engage window/tab drag
-            if pinch_duration >= config.DRAG_HOLD_DELAY:
-                if not self.is_dragging:
-                    pyautogui.mouseDown()
-                    self.is_dragging = True
-                self.active_gesture = "DRAGGING TAB"
-            else:
-                self.active_gesture = "PINCHING"
-            return self.active_gesture
-
-        else:
-            # Fingers released: check if it was a quick pinch (Click)
-            if self.pinch_start_time is not None:
-                pinch_duration = now - self.pinch_start_time
-                if pinch_duration < config.DRAG_HOLD_DELAY:
-                    pyautogui.click()
-                    self.active_gesture = "LEFT CLICK"
-                self.pinch_start_time = None
-
-            self._release_drag_if_active()
-
-        # 5. Default: Tracking cursor
-        if finger_status['index']:
-            self.active_gesture = "TRACKING"
-        else:
-            self.active_gesture = "STANDBY"
-
+        self.active_gesture = result.label
         return self.active_gesture
 
-    def _release_drag_if_active(self):
-        if self.is_dragging:
-            pyautogui.mouseUp()
-            self.is_dragging = False
+    def on_hand_lost(self):
+        self._execute(self.engine.release())
+        self.fx.reset()
+        self.fy.reset()
+        self.anchor_px = None
+        self.active_gesture = "NO HAND"
+
+    def shutdown(self):
+        self.on_hand_lost()

@@ -1,0 +1,29 @@
+[project]
+name = "ai-air-mouse"
+version = "1.1.0"
+description = "Real-time webcam hand-gesture mouse with One Euro smoothing and multi-display support"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Harshit Chetanbhai Vanani" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E731"]
+
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "tools/*", "venv/*", "main.py", "hand_tracker.py", "hud.py"]
+
+[tool.bandit]
+exclude_dirs = ["tests", "venv"]
